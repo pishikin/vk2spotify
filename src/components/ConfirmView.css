@@ -1,0 +1,84 @@
+.confirm-container {
+  max-width: 900px;
+  margin: 0 auto;
+  padding: 40px 20px;
+}
+
+.confirm-header {
+  text-align: center;
+  margin-bottom: 48px;
+}
+
+.confirm-match {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  gap: 24px;
+  align-items: center;
+  margin-bottom: 48px;
+  padding: 32px;
+  background: var(--color-bg-secondary);
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+}
+
+.confirm-arrow {
+  color: var(--color-primary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.confirm-track {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.confirm-track-label {
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  color: var(--color-text-secondary);
+  letter-spacing: 0.5px;
+}
+
+.confirm-track-info {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.confirm-track-title {
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--color-text);
+}
+
+.confirm-track-artist {
+  font-size: 14px;
+  color: var(--color-text-secondary);
+}
+
+.confirm-track-duration {
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  font-family: 'Courier New', monospace;
+}
+
+.confirm-actions {
+  display: flex;
+  gap: 16px;
+  justify-content: center;
+  align-items: center;
+}
+
+@media (max-width: 768px) {
+  .confirm-match {
+    grid-template-columns: 1fr;
+    gap: 16px;
+  }
+
+  .confirm-arrow {
+    transform: rotate(90deg);
+  }
+}

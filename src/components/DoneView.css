@@ -1,0 +1,103 @@
+.done-container {
+  max-width: 700px;
+  margin: 0 auto;
+  padding: 40px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
+}
+
+.done-success {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 20px;
+}
+
+.done-icon {
+  font-size: 72px;
+  animation: bounce 1s ease;
+}
+
+@keyframes bounce {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-20px);
+  }
+}
+
+.done-not-found,
+.done-info-box {
+  background: var(--color-bg-secondary);
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  padding: 24px;
+}
+
+.done-not-found {
+  border-color: var(--color-warning);
+}
+
+.done-info-box {
+  text-align: center;
+  color: var(--color-text-secondary);
+  font-size: 14px;
+}
+
+.done-section-title {
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--color-text);
+  margin-bottom: 8px;
+}
+
+.done-section-description {
+  font-size: 14px;
+  color: var(--color-text-secondary);
+  margin-bottom: 16px;
+}
+
+.done-tracks-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 300px;
+  overflow-y: auto;
+}
+
+.done-track-item {
+  display: flex;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--color-bg);
+  border-radius: 6px;
+  font-size: 13px;
+}
+
+.done-track-artist {
+  color: var(--color-text-secondary);
+  min-width: 120px;
+}
+
+.done-track-separator {
+  color: var(--color-border);
+}
+
+.done-track-title {
+  color: var(--color-text);
+  flex: 1;
+}
+
+.done-track-item--more {
+  justify-content: center;
+  color: var(--color-text-secondary);
+  font-style: italic;
+}
+
+.done-container > .btn {
+  align-self: center;
+}

@@ -1,0 +1,76 @@
+.steps {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: 70px; /* Align with app title */
+}
+
+.step {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  transition: all 0.2s ease;
+}
+
+.step--active {
+  background: rgba(29, 185, 84, 0.1);
+}
+
+.step--completed {
+  opacity: 0.6;
+}
+
+.step--disabled {
+  opacity: 0.3;
+}
+
+.step-indicator {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--color-border);
+  color: var(--color-text-secondary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 600;
+  transition: all 0.2s ease;
+}
+
+.step--active .step-indicator {
+  background: var(--color-primary);
+  color: white;
+}
+
+.step--completed .step-indicator {
+  background: var(--color-success);
+  color: white;
+}
+
+.step-label {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+
+.step--active .step-label {
+  color: var(--color-primary);
+}
+
+@media (max-width: 768px) {
+  .step-label {
+    display: none;
+  }
+
+  .steps {
+    gap: 4px;
+  }
+
+  .step {
+    padding: 4px;
+  }
+}
