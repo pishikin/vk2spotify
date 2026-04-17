@@ -1,11 +1,13 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { useStore } from '../store';
+import { parseTracksFromImportedFile } from '../lib/importer';
 import './VKView.css';
 
 export function VKView() {
   const { setVkTracks, setStep, setError } = useStore();
   const [isVKOpen, setIsVKOpen] = useState(false);
-  const [isExtracting, setIsExtracting] = useState(false);
+  const [extractMode, setExtractMode] = useState<'standard' | 'deep' | null>(null);
+  const [isImporting, setIsImporting] = useState(false);
 
   const handleOpenVK = async () => {
     try {
@@ -16,14 +18,27 @@ export function VKView() {
     }
   };
 
-  const handleExtract = async () => {
-    setIsExtracting(true);
+  const handleCloseVK = async () => {
     try {
-      const tracks = await window.api.vk.extract();
+      await window.api.vk.close();
+      setIsVKOpen(false);
+      setError(null);
+    } catch (error) {
+      setError((error as Error).message);
+    }
+  };
+
+  const handleExtract = async (mode: 'standard' | 'deep' = 'standard') => {
+    setExtractMode(mode);
+    try {
+      const tracks = await window.api.vk.extract(mode);
       
       if (tracks.length === 0) {
-        setError('No tracks found. Please make sure you are logged in to VK and have tracks in your library.');
-        setIsExtracting(false);
+        setError(
+          mode === 'deep'
+            ? 'No tracks found even in Deep Extract mode. Please check that you are on vk.com/audio and logged in.'
+            : 'No tracks found. Please verify you are on vk.com/audio and try Deep Extract (Fallback).'
+        );
         return;
       }
 
@@ -34,7 +49,36 @@ export function VKView() {
     } catch (error) {
       setError((error as Error).message);
     } finally {
-      setIsExtracting(false);
+      setExtractMode(null);
+    }
+  };
+
+  const handleImportTracks = async () => {
+    setIsImporting(true);
+    try {
+      const result = await window.api.file.open([
+        { name: 'Track Exports', extensions: ['csv', 'txt'] },
+        { name: 'CSV Files', extensions: ['csv'] },
+        { name: 'Text Files', extensions: ['txt'] },
+      ]);
+
+      if (!result) return;
+
+      const tracks = parseTracksFromImportedFile(result.filePath, result.content);
+      if (tracks.length === 0) {
+        setError(
+          'No valid tracks found in selected file. Use CSV header Artist,Title,Duration or TXT lines in format "Artist - Title".'
+        );
+        return;
+      }
+
+      setError(null);
+      setVkTracks(tracks);
+      setStep('spotify_auth');
+    } catch (error) {
+      setError(`Failed to import tracks: ${(error as Error).message}`);
+    } finally {
+      setIsImporting(false);
     }
   };
 
@@ -66,14 +110,26 @@ export function VKView() {
                 margin: 0,
                 color: 'var(--color-text-secondary)'
               }}>
-                <li>You'll log into VK in an embedded browser</li>
+                <li>You&apos;ll log into VK in an embedded browser</li>
                 <li>The app will extract your track list from the page</li>
                 <li>You can export tracks to CSV or TXT format</li>
                 <li>Your credentials are never stored</li>
               </ol>
             </div>
-            <button className="btn btn--primary btn--large" onClick={handleOpenVK}>
+            <button
+              className="btn btn--primary btn--large"
+              onClick={handleOpenVK}
+              disabled={isImporting}
+            >
               🚀 Start - Open VK
+            </button>
+            <button
+              className="btn btn--secondary"
+              onClick={handleImportTracks}
+              disabled={isImporting}
+              style={{ marginTop: '12px' }}
+            >
+              {isImporting ? 'Importing...' : 'Import Tracks from CSV/TXT'}
             </button>
           </div>
         ) : (
@@ -97,23 +153,46 @@ export function VKView() {
                   ✓ VK browser opened. Please log in and navigate to your music library.
                 </p>
                 <p className="vk-view-info-text vk-view-info-text--secondary">
-                  Once logged in, click the button below to extract your tracks.
+                  If standard extraction misses tracks, run Deep Extract (Fallback).
                 </p>
               </div>
-              <button
-                className="btn btn--primary btn--large"
-                onClick={handleExtract}
-                disabled={isExtracting}
+              <div
+                style={{
+                  display: 'flex',
+                  gap: '12px',
+                  flexWrap: 'wrap',
+                  justifyContent: 'center',
+                }}
               >
-                {isExtracting ? (
-                  <>
-                    <span className="spinner"></span>
-                    Extracting tracks...
-                  </>
-                ) : (
-                  'Extract My Tracks'
-                )}
-              </button>
+                <button
+                  className="btn btn--primary btn--large"
+                  onClick={() => handleExtract('standard')}
+                  disabled={extractMode !== null}
+                >
+                  {extractMode === 'standard' ? (
+                    <>
+                      <span className="spinner"></span>
+                      Extracting tracks...
+                    </>
+                  ) : (
+                    'Extract My Tracks'
+                  )}
+                </button>
+                <button
+                  className="btn btn--secondary"
+                  onClick={() => handleExtract('deep')}
+                  disabled={extractMode !== null}
+                >
+                  {extractMode === 'deep' ? 'Deep extracting...' : 'Deep Extract (Fallback)'}
+                </button>
+                <button
+                  className="btn btn--secondary"
+                  onClick={handleCloseVK}
+                  disabled={extractMode !== null}
+                >
+                  Back
+                </button>
+              </div>
             </div>
           </>
         )}

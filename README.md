@@ -21,7 +21,8 @@ VK closed their Audio API in 2016, making it impossible to programmatically acce
 - ✅ **Smart Matching** — Uses string similarity algorithm (Dice's coefficient) to match tracks, handles Cyrillic characters
 - ✅ **Duplicate Detection** — Automatically skips tracks already in your Spotify library
 - ✅ **Confidence Check** — Asks confirmation for matches below 80% confidence
-- ✅ **Export Options** — Export tracks to CSV/TXT format (useful when Spotify API is unavailable)
+- ✅ **Export Options** — Export tracks to CSV/TXT format as an optional backup
+- ✅ **Import Options** — Import tracks back from previously exported CSV/TXT files
 - ✅ **Transparent** — Open source, you can audit the code yourself
 
 ## Tech Stack
@@ -113,7 +114,10 @@ npm install
 3. **Create environment file:**
 ```bash
 # Create .env.local in project root
-echo "SPOTIFY_CLIENT_ID=your_client_id_here" > .env.local
+cat > .env.local <<'EOF'
+MAIN_VITE_SPOTIFY_CLIENT_ID=your_client_id_here
+SPOTIFY_CLIENT_ID=your_client_id_here
+EOF
 ```
 
 ### Development
@@ -140,26 +144,32 @@ Built applications will be in the `dist/` folder.
 
 ## Usage
 
-### Step 1: Connect VK
+### Step 1: Load Your VK Tracks
 
+**Option A: Extract from VK directly**
 1. Click "Start - Open VK" button
 2. An embedded browser window will open with VK website
 3. Log in to your VK account
 4. Navigate to your music library (vk.com/audio)
-5. Click "Extract My Tracks"
-6. The app will automatically scroll and extract all tracks
+5. Click "Extract My Tracks" (or "Deep Extract (Fallback)")
+6. The app will automatically scroll and extract tracks
 
-### Step 2: Export or Connect Spotify
+**Option B: Import previously exported file**
+1. Click "Import Tracks from CSV/TXT"
+2. Select a file exported earlier from this app
+3. Continue to Spotify connection step
 
-**Option A: Export to File** (when Spotify API is unavailable)
-- Click "Export as CSV" or "Export as TXT"
-- Save the file for later import
+### Step 2: Connect Spotify (or export backup)
 
-**Option B: Connect Spotify** (when API is available)
+**Primary flow: Connect Spotify**
 1. Click "Connect Spotify"
 2. Your default browser opens with Spotify login
 3. Authorize the app
 4. You'll be redirected back automatically
+
+**Optional backup: Export to File**
+- Click "Export as CSV" or "Export as TXT"
+- Save a local copy of your tracks
 
 ### Step 3: Review Matches
 
@@ -254,7 +264,7 @@ vk2spotify/
 
 ### Spotify authentication fails
 
-- Verify `.env.local` has correct `SPOTIFY_CLIENT_ID`
+- Verify `.env.local` has correct `MAIN_VITE_SPOTIFY_CLIENT_ID` (and/or `SPOTIFY_CLIENT_ID`)
 - Check redirect URI `vk2spotify://callback` is added in Spotify Dashboard
 - Try disconnecting and reconnecting
 - Clear tokens: Remove from OS keychain manually
@@ -278,7 +288,6 @@ vk2spotify/
 ## Limitations
 
 - **VK DOM dependency:** If VK changes their website structure, selectors need updating
-- **Spotify API availability:** Currently, Spotify Developer Dashboard may be temporarily unavailable
 - **Manual VK login:** Requires manual login in embedded browser (by design, for security)
 - **No batch operations:** Tracks are processed one by one (to respect rate limits)
 

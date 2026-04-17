@@ -17,7 +17,9 @@ function App() {
   useEffect(() => {
     // Listen for Spotify connection events
     const handleSpotifyConnected = () => {
-      setStep('matching');
+      if (step === 'spotify_auth') {
+        setStep('matching');
+      }
     };
 
     const handleSpotifyError = (errorMessage: string) => {
@@ -26,14 +28,6 @@ function App() {
 
     window.api.on('spotify:connected', handleSpotifyConnected);
     window.api.on('spotify:error', handleSpotifyError);
-
-    // Check if Spotify is already connected
-    window.api.spotify.isConnected().then((connected: boolean) => {
-      if (connected && step === 'vk_auth') {
-        // Skip to VK auth if Spotify is already connected
-        console.log('Spotify already connected');
-      }
-    });
 
     return () => {
       window.api.off('spotify:connected', handleSpotifyConnected);
