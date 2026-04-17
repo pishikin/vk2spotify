@@ -1,18 +1,43 @@
 import { app, BrowserWindow, ipcMain, shell, dialog } from 'electron';
 import { join } from 'path';
-import { writeFile } from 'fs/promises';
+import { readFile, writeFile } from 'fs/promises';
 import { openVK, closeVK, extractTracks } from './vk-parser';
 import {
   startAuth,
   handleCallback,
   searchTrack,
   getExistingTracks,
+  checkSavedTrackIds,
   createPlaylist,
   isConnected,
+  verifyConnection,
   restoreSession,
 } from './spotify';
 
 let mainWindow: BrowserWindow | null = null;
+
+function sendRendererEvent(channel: string, ...args: unknown[]): void {
+  if (!mainWindow) return;
+
+  const emit = () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    mainWindow.webContents.send(channel, ...args);
+  };
+
+  if (mainWindow.webContents.isLoading()) {
+    mainWindow.webContents.once('did-finish-load', emit);
+    return;
+  }
+
+  emit();
+}
+
+function isDevToolsShortcut(input: Electron.Input): boolean {
+  const key = input.key.toLowerCase();
+  const isMacShortcut = input.meta && input.alt && key === 'i';
+  const isCrossPlatformShortcut = input.control && input.shift && key === 'i';
+  return input.key === 'F12' || isMacShortcut || isCrossPlatformShortcut;
+}
 
 function createWindow(): void {
   mainWindow = new BrowserWindow({
@@ -36,7 +61,12 @@ function createWindow(): void {
 
   if (process.env.NODE_ENV === 'development') {
     mainWindow.loadURL('http://localhost:5173');
-    // mainWindow.webContents.openDevTools(); // Временно отключено
+    mainWindow.webContents.on('before-input-event', (event, input) => {
+      if (!isDevToolsShortcut(input)) return;
+
+      event.preventDefault();
+      mainWindow?.webContents.toggleDevTools();
+    });
   } else {
     mainWindow.loadFile(join(__dirname, '../renderer/index.html'));
   }
@@ -49,9 +79,9 @@ app.on('open-url', async (event, url) => {
   if (code) {
     try {
       await handleCallback(code);
-      mainWindow?.webContents.send('spotify:connected');
+      sendRendererEvent('spotify:connected');
     } catch (error) {
-      mainWindow?.webContents.send('spotify:error', (error as Error).message);
+      sendRendererEvent('spotify:error', (error as Error).message);
     }
   }
 });
@@ -68,9 +98,9 @@ if (!gotTheLock) {
       if (code) {
         try {
           await handleCallback(code);
-          mainWindow?.webContents.send('spotify:connected');
+          sendRendererEvent('spotify:connected');
         } catch (error) {
-          mainWindow?.webContents.send('spotify:error', (error as Error).message);
+          sendRendererEvent('spotify:error', (error as Error).message);
         }
       }
     }
@@ -90,9 +120,7 @@ app.whenReady().then(async () => {
   // Try to restore Spotify session
   const restored = await restoreSession();
   if (restored) {
-    mainWindow?.webContents.once('did-finish-load', () => {
-      mainWindow?.webContents.send('spotify:connected');
-    });
+    sendRendererEvent('spotify:connected');
   }
 
   app.on('activate', () => {
@@ -119,8 +147,8 @@ ipcMain.handle('vk:close', () => {
   if (mainWindow) closeVK(mainWindow);
 });
 
-ipcMain.handle('vk:extract', async () => {
-  return await extractTracks();
+ipcMain.handle('vk:extract', async (_event, mode?: 'standard' | 'deep') => {
+  return await extractTracks(mode || 'standard');
 });
 
 // Spotify
@@ -132,13 +160,23 @@ ipcMain.handle('spotify:isConnected', () => {
   return isConnected();
 });
 
+ipcMain.handle('spotify:verifyConnection', async () => {
+  return await verifyConnection();
+});
+
 ipcMain.handle('spotify:search', async (_event, query: string) => {
   return await searchTrack(query);
 });
 
 ipcMain.handle('spotify:getExisting', async () => {
-  const set = await getExistingTracks();
+  const set = await getExistingTracks((loaded) => {
+    mainWindow?.webContents.send('spotify:existingProgress', loaded);
+  });
   return Array.from(set);
+});
+
+ipcMain.handle('spotify:checkSavedTracks', async (_event, trackIds: string[]) => {
+  return await checkSavedTrackIds(trackIds);
 });
 
 ipcMain.handle(
@@ -178,6 +216,35 @@ ipcMain.handle(
       return result.filePath;
     } catch (error) {
       throw new Error(`Failed to save file: ${(error as Error).message}`);
+    }
+  }
+);
+
+// File import
+ipcMain.handle(
+  'file:open',
+  async (
+    _event,
+    filters: { name: string; extensions: string[] }[]
+  ): Promise<{ filePath: string; content: string } | null> => {
+    if (!mainWindow) return null;
+
+    const result = await dialog.showOpenDialog(mainWindow, {
+      properties: ['openFile'],
+      filters,
+    });
+
+    if (result.canceled || result.filePaths.length === 0) {
+      return null;
+    }
+
+    const [filePath] = result.filePaths;
+
+    try {
+      const content = await readFile(filePath, 'utf-8');
+      return { filePath, content };
+    } catch (error) {
+      throw new Error(`Failed to open file: ${(error as Error).message}`);
     }
   }
 );

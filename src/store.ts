@@ -22,6 +22,7 @@ interface TransferState {
   setStep: (step: Step) => void;
   setVkTracks: (tracks: VKTrack[]) => void;
   setMatches: (matches: MatchResult[]) => void;
+  setMatchAt: (index: number, match: MatchResult) => void;
   addMatch: (match: MatchResult) => void;
   updateMatchStatus: (index: number, status: MatchResult['status']) => void;
   setExistingUris: (uris: Set<string>) => void;
@@ -56,6 +57,13 @@ export const useStore = create<TransferState>((set, get) => ({
   setVkTracks: (vkTracks) => set({ vkTracks }),
 
   setMatches: (matches) => set({ matches }),
+
+  setMatchAt: (index, match) =>
+    set((state) => ({
+      matches: state.matches.map((existing, currentIndex) =>
+        currentIndex === index ? match : existing
+      ),
+    })),
 
   addMatch: (match) =>
     set((state) => ({

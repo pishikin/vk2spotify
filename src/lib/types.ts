@@ -19,6 +19,7 @@ export interface MatchResult {
 }
 
 export type MatchStatus =
+  | 'pending'
   | 'matched'
   | 'low_confidence'
   | 'not_found'
