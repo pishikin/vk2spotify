@@ -38,7 +38,12 @@ function escapeCsvField(value: string): string {
 /**
  * Generates default filename with current date
  */
-export function getDefaultFilename(extension: 'csv' | 'txt'): string {
+export function getDefaultTrackExportFilename(extension: 'csv' | 'txt'): string {
   const date = new Date().toISOString().split('T')[0]; // YYYY-MM-DD
   return `vk-tracks-${date}.${extension}`;
+}
+
+export function getDefaultReportFilename(extension: 'csv' | 'json'): string {
+  const date = new Date().toISOString().split('T')[0];
+  return `vk2spotify-report-${date}.${extension}`;
 }

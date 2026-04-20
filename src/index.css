@@ -4,6 +4,13 @@
   box-sizing: border-box;
 }
 
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+}
+
 :root {
   --color-bg: #0a0e27;
   --color-bg-secondary: #151b3d;
@@ -32,6 +39,7 @@ body {
 #root {
   width: 100vw;
   height: 100vh;
+  min-height: 100dvh;
   display: flex;
   flex-direction: column;
 }

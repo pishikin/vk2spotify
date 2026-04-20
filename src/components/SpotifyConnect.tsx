@@ -1,31 +1,37 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { getReadableErrorMessage } from '../lib/app-error';
+import { formatAsCSV, formatAsTXT, getDefaultTrackExportFilename } from '../lib/exporter';
+import { estimateMatchingPlan, SAFE_SEARCH_INTERVAL_MS } from '../lib/matcher';
 import { useStore } from '../store';
-import { formatAsCSV, formatAsTXT, getDefaultFilename } from '../lib/exporter';
-import {
-  SAFE_SEARCH_INTERVAL_MS,
-  SAFE_SEARCHES_PER_30_SECONDS,
-  estimateMatchingPlan,
-} from '../lib/matcher';
 import './VKView.css';
 
-function formatEstimatedDuration(ms: number): string {
-  const totalMinutes = Math.ceil(ms / 60000);
-  if (totalMinutes < 1) return 'less than a minute';
+function formatMinutes(ms: number): string {
+  const minutes = Math.max(1, Math.ceil(ms / 60000));
+  return `${minutes} min`;
+}
 
-  const hours = Math.floor(totalMinutes / 60);
-  const minutes = totalMinutes % 60;
-
-  if (hours === 0) return `${totalMinutes} min`;
-  if (minutes === 0) return `${hours} h`;
-  return `${hours} h ${minutes} min`;
+function formatEstimateRange(optimisticMs: number, conservativeMs: number): string {
+  return `~${formatMinutes(optimisticMs)}-${formatMinutes(conservativeMs)}`;
 }
 
 export function SpotifyConnect() {
-  const { vkTracks, setError, setStep, reset } = useStore();
+  const {
+    activeJob,
+    vkTracks,
+    setError,
+    setNotice,
+    setResumeJobPreview,
+    setStep,
+    reset,
+  } = useStore();
   const [isConnecting, setIsConnecting] = useState(false);
   const [isCheckingSession, setIsCheckingSession] = useState(true);
   const [isExporting, setIsExporting] = useState(false);
-  const matchingPlan = estimateMatchingPlan(vkTracks);
+
+  const matchingPlan = useMemo(
+    () => activeJob?.matching.plan ?? estimateMatchingPlan(vkTracks),
+    [activeJob, vkTracks]
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -35,7 +41,6 @@ export function SpotifyConnect() {
 
       try {
         const isSpotifyReady = await window.api.spotify.verifyConnection();
-
         if (cancelled) return;
 
         if (isSpotifyReady) {
@@ -45,7 +50,7 @@ export function SpotifyConnect() {
         }
       } catch (error) {
         if (!cancelled) {
-          setError(`Failed to verify Spotify session: ${(error as Error).message}`);
+          setError(`Failed to verify Spotify session: ${getReadableErrorMessage(error)}`);
         }
       }
 
@@ -55,13 +60,16 @@ export function SpotifyConnect() {
     };
 
     const handleSpotifyConnected = () => {
+      if (cancelled) return;
       setIsCheckingSession(false);
       setIsConnecting(false);
     };
 
-    const handleSpotifyError = () => {
+    const handleSpotifyError = (payload: unknown) => {
+      if (cancelled) return;
       setIsCheckingSession(false);
       setIsConnecting(false);
+      setError(getReadableErrorMessage(payload));
     };
 
     void verifyExistingSession();
@@ -80,11 +88,12 @@ export function SpotifyConnect() {
     if (isConnecting || isCheckingSession) return;
 
     setIsConnecting(true);
+    setNotice(null);
+
     try {
       await window.api.spotify.connect();
-      // The actual connection will be handled by the event listener in App.tsx
     } catch (error) {
-      setError((error as Error).message);
+      setError(getReadableErrorMessage(error));
       setIsConnecting(false);
     }
   };
@@ -92,53 +101,47 @@ export function SpotifyConnect() {
   const handleBackToVK = async () => {
     await window.api.vk.close().catch(() => undefined);
     setError(null);
+    setNotice(null);
     setStep('vk_auth');
   };
 
   const handleStartOver = async () => {
-    await window.api.vk.close().catch(() => undefined);
-    reset();
-  };
-
-  const handleExportCSV = async () => {
-    setIsExporting(true);
     try {
-      const content = formatAsCSV(vkTracks);
-      const filename = getDefaultFilename('csv');
-      const filters = [
-        { name: 'CSV Files', extensions: ['csv'] },
-        { name: 'All Files', extensions: ['*'] },
-      ];
-
-      const savedPath = await window.api.file.save(content, filename, filters);
-      if (savedPath) {
-        setError(null);
-        // Success notification could be added here
+      await window.api.vk.close().catch(() => undefined);
+      if (activeJob) {
+        await window.api.jobs.delete(activeJob.id);
+      } else {
+        await window.api.jobs.clearActive();
       }
+      setResumeJobPreview(null);
+      reset();
     } catch (error) {
-      setError(`Failed to export CSV: ${(error as Error).message}`);
-    } finally {
-      setIsExporting(false);
+      setError(getReadableErrorMessage(error));
     }
   };
 
-  const handleExportTXT = async () => {
+  const handleExport = async (extension: 'csv' | 'txt') => {
     setIsExporting(true);
-    try {
-      const content = formatAsTXT(vkTracks);
-      const filename = getDefaultFilename('txt');
-      const filters = [
-        { name: 'Text Files', extensions: ['txt'] },
-        { name: 'All Files', extensions: ['*'] },
-      ];
 
-      const savedPath = await window.api.file.save(content, filename, filters);
+    try {
+      const content = extension === 'csv' ? formatAsCSV(vkTracks) : formatAsTXT(vkTracks);
+      const savedPath = await window.api.file.save(
+        content,
+        getDefaultTrackExportFilename(extension),
+        [
+          extension === 'csv'
+            ? { name: 'CSV Files', extensions: ['csv'] }
+            : { name: 'Text Files', extensions: ['txt'] },
+          { name: 'All Files', extensions: ['*'] },
+        ]
+      );
+
       if (savedPath) {
         setError(null);
-        // Success notification could be added here
+        setNotice(`Saved to: ${savedPath}`);
       }
     } catch (error) {
-      setError(`Failed to export TXT: ${(error as Error).message}`);
+      setError(`Failed to export ${extension.toUpperCase()}: ${getReadableErrorMessage(error)}`);
     } finally {
       setIsExporting(false);
     }
@@ -147,80 +150,105 @@ export function SpotifyConnect() {
   return (
     <div className="view">
       <div className="view-content">
-        <div className="view-center">
+        <div className="view-center" style={{ maxWidth: '680px' }}>
           <div className="view-icon">✓</div>
-          <h2 className="view-title">Tracks Extracted Successfully!</h2>
+          <h2 className="view-title">Spotify preflight</h2>
           <p className="view-description">
-            Found <strong>{vkTracks.length}</strong> track{vkTracks.length !== 1 ? 's' : ''} in
-            your VK library.
+            {vkTracks.length} tracks loaded and ready for Spotify matching.
           </p>
 
           <div
             style={{
-              marginTop: '20px',
-              marginBottom: '8px',
-              padding: '18px',
-              borderRadius: '12px',
+              width: '100%',
+              background: 'var(--color-bg-secondary)',
+              border: '1px solid var(--color-border)',
+              borderRadius: '16px',
+              padding: '20px',
               textAlign: 'left',
-              background: 'rgba(15, 23, 42, 0.04)',
-              border: '1px solid rgba(15, 23, 42, 0.08)',
-              maxWidth: '640px',
-              marginInline: 'auto',
             }}
           >
-            <h3 style={{ fontSize: '16px', marginBottom: '10px', fontWeight: 600 }}>
-              Spotify Matching Safe Mode
-            </h3>
-            <p className="view-description" style={{ marginBottom: '8px' }}>
-              Spotify does not publish an exact Web API search quota, so the app cannot truthfully
-              guarantee a fixed maximum number of tracks per run.
+            <h3 style={{ fontSize: '18px', marginBottom: '12px' }}>Matching safe mode</h3>
+            <p className="view-description" style={{ marginBottom: '10px' }}>
+              Matching stays conservative to reduce Spotify search rate-limit risk. The app sends
+              about one Spotify search every <strong>{Math.round(SAFE_SEARCH_INTERVAL_MS / 1000)} seconds</strong>
+              , caches repeated lookups, and saves progress so long cooldowns can be resumed later.
             </p>
-            <p className="view-description" style={{ marginBottom: '8px' }}>
-              To reduce rate-limit risk, matching now sends one Spotify search about every{' '}
-              <strong>{Math.round(SAFE_SEARCH_INTERVAL_MS / 1000)} seconds</strong>, which is about{' '}
-              <strong>{SAFE_SEARCHES_PER_30_SECONDS} searches per 30 seconds</strong>.
-            </p>
-            <p className="view-description" style={{ marginBottom: 0 }}>
-              This import should require about <strong>{matchingPlan.uniqueSearchQueries}</strong>{' '}
-              Spotify lookups after deduplication, saving roughly{' '}
-              <strong>{matchingPlan.savedSearches}</strong> repeated lookups. Estimated matching
-              time: <strong>{formatEstimatedDuration(matchingPlan.estimatedDurationMs)}</strong>.
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+                gap: '12px',
+              }}
+            >
+              <div>
+                <div style={{ fontSize: '13px', color: 'var(--color-text-secondary)' }}>
+                  Tracks loaded
+                </div>
+                <div style={{ fontSize: '24px', fontWeight: 700 }}>{matchingPlan.totalTracks}</div>
+              </div>
+              <div>
+                <div style={{ fontSize: '13px', color: 'var(--color-text-secondary)' }}>
+                  Unique Spotify lookups
+                </div>
+                <div style={{ fontSize: '24px', fontWeight: 700 }}>
+                  {matchingPlan.uniqueSearchQueries}
+                </div>
+              </div>
+              <div>
+                <div style={{ fontSize: '13px', color: 'var(--color-text-secondary)' }}>
+                  Saved repeated lookups
+                </div>
+                <div style={{ fontSize: '24px', fontWeight: 700 }}>
+                  {matchingPlan.savedSearches}
+                </div>
+              </div>
+              <div>
+                <div style={{ fontSize: '13px', color: 'var(--color-text-secondary)' }}>
+                  Estimated safe-mode time
+                </div>
+                <div style={{ fontSize: '24px', fontWeight: 700 }}>
+                  {formatEstimateRange(
+                    matchingPlan.optimisticDurationMs,
+                    matchingPlan.conservativeDurationMs
+                  )}
+                </div>
+              </div>
+            </div>
+            <p className="view-description" style={{ marginTop: '12px', marginBottom: 0 }}>
+              Spotify does not publish an exact fixed throughput for Search, especially in
+              development mode, so the app cannot promise a precise transfer speed.
             </p>
           </div>
 
-          {/* Export Options */}
-          <div style={{ marginTop: '32px', marginBottom: '24px' }}>
-            <h3 style={{ fontSize: '18px', marginBottom: '12px' }}>Optional: Export Backup</h3>
-            <p className="view-description" style={{ marginBottom: '16px' }}>
-              Save your track list to CSV or TXT before transfer:
-            </p>
-            <div style={{ display: 'flex', gap: '12px', justifyContent: 'center' }}>
+          <div style={{ width: '100%' }}>
+            <h3 style={{ fontSize: '18px', marginBottom: '12px' }}>Optional backup export</h3>
+            <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', justifyContent: 'center' }}>
               <button
                 className="btn btn--secondary"
-                onClick={handleExportCSV}
+                onClick={() => void handleExport('csv')}
                 disabled={isExporting}
               >
-                📊 Export as CSV
+                Export as CSV
               </button>
               <button
                 className="btn btn--secondary"
-                onClick={handleExportTXT}
+                onClick={() => void handleExport('txt')}
                 disabled={isExporting}
               >
-                📄 Export as TXT
+                Export as TXT
               </button>
             </div>
           </div>
 
-          <p className="view-description" style={{ marginBottom: '16px' }}>
+          <p className="view-description" style={{ marginBottom: 0 }}>
             {isCheckingSession
               ? 'Checking for an existing Spotify session before opening a new authorization window.'
-              : 'Continue with direct transfer by connecting your Spotify account.'}
+              : 'Connect Spotify to continue, or go back to reload a different VK track set.'}
           </p>
 
           <button
             className="btn btn--primary btn--large"
-            onClick={handleConnect}
+            onClick={() => void handleConnect()}
             disabled={isConnecting || isCheckingSession || isExporting}
           >
             {isCheckingSession
@@ -229,25 +257,18 @@ export function SpotifyConnect() {
                 ? 'Connecting to Spotify...'
                 : 'Connect Spotify'}
           </button>
-          <div
-            style={{
-              marginTop: '12px',
-              display: 'flex',
-              gap: '12px',
-              justifyContent: 'center',
-              flexWrap: 'wrap',
-            }}
-          >
+
+          <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', justifyContent: 'center' }}>
             <button
               className="btn btn--secondary"
-              onClick={handleBackToVK}
+              onClick={() => void handleBackToVK()}
               disabled={isConnecting || isCheckingSession || isExporting}
             >
               Back to VK Step
             </button>
             <button
               className="btn btn--secondary"
-              onClick={handleStartOver}
+              onClick={() => void handleStartOver()}
               disabled={isConnecting || isCheckingSession || isExporting}
             >
               Start Over

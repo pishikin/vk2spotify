@@ -1,14 +1,15 @@
 import { app, BrowserWindow, ipcMain, shell, dialog } from 'electron';
 import { join } from 'path';
 import { readFile, writeFile } from 'fs/promises';
+import { getReadableErrorMessage } from '../src/lib/app-error';
+import { clearActiveJob, deleteJob, getActiveJob, upsertJob } from './job-store';
 import { openVK, closeVK, extractTracks } from './vk-parser';
 import {
   startAuth,
   handleCallback,
   searchTrack,
-  getExistingTracks,
-  checkSavedTrackIds,
-  createPlaylist,
+  checkSavedTrackUris,
+  createPlaylistDetailed,
   isConnected,
   verifyConnection,
   restoreSession,
@@ -81,7 +82,7 @@ app.on('open-url', async (event, url) => {
       await handleCallback(code);
       sendRendererEvent('spotify:connected');
     } catch (error) {
-      sendRendererEvent('spotify:error', (error as Error).message);
+      sendRendererEvent('spotify:error', getReadableErrorMessage(error));
     }
   }
 });
@@ -100,7 +101,7 @@ if (!gotTheLock) {
           await handleCallback(code);
           sendRendererEvent('spotify:connected');
         } catch (error) {
-          sendRendererEvent('spotify:error', (error as Error).message);
+          sendRendererEvent('spotify:error', getReadableErrorMessage(error));
         }
       }
     }
@@ -118,9 +119,13 @@ app.whenReady().then(async () => {
   createWindow();
 
   // Try to restore Spotify session
-  const restored = await restoreSession();
-  if (restored) {
-    sendRendererEvent('spotify:connected');
+  try {
+    const restored = await restoreSession();
+    if (restored) {
+      sendRendererEvent('spotify:connected');
+    }
+  } catch (error) {
+    sendRendererEvent('spotify:error', getReadableErrorMessage(error));
   }
 
   app.on('activate', () => {
@@ -140,15 +145,19 @@ app.on('window-all-closed', () => {
 
 // VK
 ipcMain.handle('vk:open', () => {
-  if (mainWindow) openVK(mainWindow);
+  if (!mainWindow) return;
+  openVK(mainWindow, (channel, payload) => sendRendererEvent(channel, payload));
 });
 
-ipcMain.handle('vk:close', () => {
-  if (mainWindow) closeVK(mainWindow);
+ipcMain.handle('vk:close', async () => {
+  if (!mainWindow) return;
+  await closeVK(mainWindow, (channel, payload) => sendRendererEvent(channel, payload));
 });
 
 ipcMain.handle('vk:extract', async (_event, mode?: 'standard' | 'deep') => {
-  return await extractTracks(mode || 'standard');
+  return await extractTracks(mode || 'standard', (payload) =>
+    sendRendererEvent('vk:extractionProgress', payload)
+  );
 });
 
 // Spotify
@@ -168,23 +177,32 @@ ipcMain.handle('spotify:search', async (_event, query: string) => {
   return await searchTrack(query);
 });
 
-ipcMain.handle('spotify:getExisting', async () => {
-  const set = await getExistingTracks((loaded) => {
-    mainWindow?.webContents.send('spotify:existingProgress', loaded);
+ipcMain.handle('spotify:checkSavedTrackUris', async (_event, trackUris: string[]) => {
+  return await checkSavedTrackUris(trackUris);
+});
+
+ipcMain.handle('spotify:createPlaylistDetailed', async (_event, request) => {
+  return await createPlaylistDetailed(request, (payload) => {
+    sendRendererEvent('spotify:playlistProgress', payload);
   });
-  return Array.from(set);
 });
 
-ipcMain.handle('spotify:checkSavedTracks', async (_event, trackIds: string[]) => {
-  return await checkSavedTrackIds(trackIds);
+// Jobs
+ipcMain.handle('jobs:getActive', async () => {
+  return await getActiveJob();
 });
 
-ipcMain.handle(
-  'spotify:createPlaylist',
-  async (_event, name: string, uris: string[]) => {
-    return await createPlaylist(name, uris);
-  }
-);
+ipcMain.handle('jobs:upsert', async (_event, job) => {
+  return await upsertJob(job);
+});
+
+ipcMain.handle('jobs:delete', async (_event, jobId: string) => {
+  await deleteJob(jobId);
+});
+
+ipcMain.handle('jobs:clearActive', async () => {
+  await clearActiveJob();
+});
 
 // Utility
 ipcMain.handle('shell:openExternal', (_event, url: string) => {

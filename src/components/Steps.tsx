@@ -8,7 +8,6 @@ interface StepsProps {
 const stepLabels: Record<Step, string> = {
   vk_auth: 'Connect VK',
   spotify_auth: 'Connect Spotify',
-  extracting: 'Extract Tracks',
   matching: 'Match Tracks',
   review: 'Review',
   confirm: 'Confirm',
@@ -21,6 +20,7 @@ const stepOrder: Step[] = [
   'spotify_auth',
   'matching',
   'review',
+  'confirm',
   'transfer',
   'done',
 ];
