@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
+import type { TransferJob } from '../src/lib/job-types';
 import type { VKTrack, SpotifyTrack } from '../src/lib/types';
 
 type IpcCallback = (...args: unknown[]) => void;
@@ -20,11 +21,26 @@ const api = {
       ipcRenderer.invoke('spotify:verifyConnection'),
     search: (query: string): Promise<SpotifyTrack[]> =>
       ipcRenderer.invoke('spotify:search', query),
-    getExisting: (): Promise<string[]> => ipcRenderer.invoke('spotify:getExisting'),
-    checkSavedTracks: (trackIds: string[]): Promise<string[]> =>
-      ipcRenderer.invoke('spotify:checkSavedTracks', trackIds),
-    createPlaylist: (name: string, uris: string[]): Promise<string> =>
-      ipcRenderer.invoke('spotify:createPlaylist', name, uris),
+    checkSavedTrackUris: (trackUris: string[]): Promise<string[]> =>
+      ipcRenderer.invoke('spotify:checkSavedTrackUris', trackUris),
+    createPlaylistDetailed: (request: {
+      name: string;
+      uris: string[];
+      existingPlaylistId?: string | null;
+      existingPlaylistUrl?: string | null;
+      completedBatchIndexes?: number[];
+    }): Promise<{
+      playlistId: string;
+      playlistUrl: string;
+      totalBatches: number;
+      completedBatchIndexes: number[];
+    }> => ipcRenderer.invoke('spotify:createPlaylistDetailed', request),
+  },
+  jobs: {
+    getActive: (): Promise<TransferJob | null> => ipcRenderer.invoke('jobs:getActive'),
+    upsert: (job: TransferJob): Promise<TransferJob> => ipcRenderer.invoke('jobs:upsert', job),
+    delete: (jobId: string): Promise<void> => ipcRenderer.invoke('jobs:delete', jobId),
+    clearActive: (): Promise<void> => ipcRenderer.invoke('jobs:clearActive'),
   },
   file: {
     open: (
@@ -43,7 +59,13 @@ const api = {
       ipcRenderer.invoke('shell:openExternal', url),
   },
   on: (channel: string, callback: IpcCallback) => {
-    const validChannels = ['spotify:connected', 'spotify:error', 'spotify:existingProgress', 'vk:tracks'];
+    const validChannels = [
+      'spotify:connected',
+      'spotify:error',
+      'spotify:playlistProgress',
+      'vk:state',
+      'vk:extractionProgress',
+    ];
     if (validChannels.includes(channel)) {
       const wrapper: IpcWrapper = (_event, ...args) => callback(...args);
       listenerMap.set(callback, wrapper);

@@ -1,139 +1,306 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useStore } from '../store';
-import type { MatchResult, SpotifyTrack } from '../lib/types';
 import {
-  SAFE_SEARCH_INTERVAL_MS,
+  findSerializedAppError,
+  getReadableErrorMessage,
+  parseSerializedAppError,
+} from '../lib/app-error';
+import type { TransferJob } from '../lib/job-types';
+import {
   buildSearchCacheKey,
   countResolvedMatches,
   countRetryableMatches,
   createPendingMatches,
-  estimateMatchingPlan,
   filterBatchDuplicates,
-  filterDuplicates,
+  filterSavedDuplicates,
   matchTracks,
+  SAFE_SEARCH_INTERVAL_MS,
 } from '../lib/matcher';
+import type { MatchResult, SpotifyTrack } from '../lib/types';
+import { useStore } from '../store';
 import './MatchingView.css';
 
-type MatchingStatus = 'matching' | 'checking_duplicates' | 'done' | 'error';
+function formatCooldown(untilTs: number | null, now: number): string | null {
+  if (!untilTs) return null;
 
-const SEARCH_CONCURRENCY = 1;
-const SEARCH_REQUEST_GUARD_MS = 45000;
-const SPOTIFY_RATE_LIMIT_ERROR_PREFIX = 'SPOTIFY_RATE_LIMIT|';
-
-function withPromiseTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const timeoutId = setTimeout(() => {
-      reject(new Error(message));
-    }, timeoutMs);
-
-    promise
-      .then((value) => {
-        clearTimeout(timeoutId);
-        resolve(value);
-      })
-      .catch((error) => {
-        clearTimeout(timeoutId);
-        reject(error);
-      });
-  });
-}
-
-function normalizeMatchingError(error: unknown): Error {
-  if (error instanceof Error && error.message.startsWith(SPOTIFY_RATE_LIMIT_ERROR_PREFIX)) {
-    const [, retryAfterMsRaw, , details] = error.message.split('|', 4);
-    const retryAfterMs = Number.parseInt(retryAfterMsRaw || '0', 10);
-    const retryAfterMinutes = Number.isFinite(retryAfterMs) ? Math.ceil(retryAfterMs / 60000) : 0;
-    const suffix =
-      retryAfterMinutes > 0
-        ? ` Spotify asked to wait about ${retryAfterMinutes} minute${
-            retryAfterMinutes === 1 ? '' : 's'
-          } before trying search again.`
-        : '';
-
-    const normalized = new Error(`${details || 'Spotify rate-limited matching.'}${suffix}`);
-    normalized.name = 'SpotifyRateLimitError';
-    return normalized;
+  const remainingMs = untilTs - now;
+  if (remainingMs <= 0) {
+    return 'Cooldown expired';
   }
 
-  if (error instanceof Error) {
-    return error;
-  }
+  const totalSeconds = Math.ceil(remainingMs / 1000);
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
 
-  return new Error(String(error));
+  return `${minutes}:${String(seconds).padStart(2, '0')} remaining`;
 }
 
-function extractTrackIdFromUri(uri: string): string {
-  return uri.split(':').pop() || uri;
+function formatAvailableAt(untilTs: number | null): string | null {
+  if (!untilTs) return null;
+  return new Date(untilTs).toLocaleString();
+}
+
+function getDuplicateCheckNotice(error: unknown): string {
+  const parsed = parseSerializedAppError(error);
+
+  if (parsed?.code === 'SPOTIFY_FORBIDDEN') {
+    return (
+      'Spotify blocked the library duplicate check. Continuing without checking whether these tracks are already saved in your Spotify library. ' +
+      'Transfer can continue, but some tracks may already exist in your library. Reconnect Spotify and confirm your account is allowlisted in Spotify Dashboard if needed.'
+    );
+  }
+
+  if (parsed?.code === 'SPOTIFY_AUTH') {
+    return (
+      'Spotify library duplicate check could not verify your current session. Continuing without library duplicate detection. ' +
+      'Reconnect Spotify if you want duplicate detection before transfer.'
+    );
+  }
+
+  return (
+    `Could not refresh Spotify library duplicates. Continuing with current matches. ${getReadableErrorMessage(
+      error
+    )}`
+  );
 }
 
 export function MatchingView() {
   const {
-    vkTracks,
+    activeJob,
+    existingSavedUris,
     matches,
+    matchingMeta,
+    matchingProgress,
+    setActiveJob,
+    setError,
+    setExistingSavedUris,
     setMatches,
     setMatchAt,
-    setExistingUris,
-    setStep,
-    setError,
-    matchingProgress,
+    setMatchingMeta,
     setMatchingProgress,
+    setNotice,
+    setStep,
+    vkTracks,
   } = useStore();
-
-  const [status, setStatus] = useState<MatchingStatus>('matching');
+  const [isCheckingDuplicates, setIsCheckingDuplicates] = useState(false);
   const [matchingError, setMatchingError] = useState<string | null>(null);
-  const [currentTrackName, setCurrentTrackName] = useState<string | null>(null);
+  const [now, setNow] = useState(Date.now());
   const isRunningRef = useRef(false);
-  const nextStepTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pauseRequestedRef = useRef(false);
   const matchesRef = useRef<MatchResult[]>(matches);
-  const searchCacheRef = useRef(new Map<string, Promise<SpotifyTrack[]>>());
+  const activeJobRef = useRef<TransferJob | null>(activeJob);
 
   useEffect(() => {
     matchesRef.current = matches;
   }, [matches]);
 
-  const matchingPlan = estimateMatchingPlan(vkTracks);
+  useEffect(() => {
+    activeJobRef.current = activeJob;
+  }, [activeJob]);
 
-  const updateMatchCheckpoint = useCallback(
-    (index: number, match: MatchResult) => {
+  useEffect(() => {
+    if (matchingMeta.status !== 'rate_limited' || !matchingMeta.cooldownUntil) {
+      return;
+    }
+
+    const intervalId = window.setInterval(() => {
+      setNow(Date.now());
+    }, 1000);
+
+    return () => window.clearInterval(intervalId);
+  }, [matchingMeta.cooldownUntil, matchingMeta.status]);
+
+  const persistJob = useCallback(
+    async (job: TransferJob) => {
+      const savedJob = await window.api.jobs.upsert(job);
+      activeJobRef.current = savedJob;
+      setActiveJob(savedJob);
+      return savedJob;
+    },
+    [setActiveJob]
+  );
+
+  const getSearchResults = useCallback(
+    async (query: string): Promise<SpotifyTrack[]> => {
+      if (!activeJobRef.current) {
+        throw new Error('No active job loaded.');
+      }
+
+      const key = buildSearchCacheKey(query, 'artist_title');
+      const cached = activeJobRef.current.queryCache[key];
+
+      setMatchingMeta({ currentQuery: query });
+
+      if (cached) {
+        const nextJob = {
+          ...activeJobRef.current,
+          matching: {
+            ...activeJobRef.current.matching,
+            cacheHits: activeJobRef.current.matching.cacheHits + 1,
+            currentQuery: query,
+          },
+        };
+
+        activeJobRef.current = nextJob;
+        setMatchingMeta({
+          cacheHits: nextJob.matching.cacheHits,
+          currentQuery: query,
+        });
+
+        return cached.results;
+      }
+
+      const results = await window.api.spotify.search(query);
+      const nextJob = {
+        ...activeJobRef.current,
+        queryCache: {
+          ...activeJobRef.current.queryCache,
+          [key]: {
+            key,
+            query,
+            strategy: 'artist_title',
+            results,
+            savedAt: new Date().toISOString(),
+          },
+        },
+        matching: {
+          ...activeJobRef.current.matching,
+          currentQuery: query,
+        },
+      };
+
+      await persistJob(nextJob);
+      return results;
+    },
+    [persistJob, setMatchingMeta]
+  );
+
+  const handleMatchResolved = useCallback(
+    async (
+      index: number,
+      match: MatchResult,
+      completed: number,
+      total: number,
+      currentTrack?: string,
+      currentQuery?: string
+    ) => {
       const nextMatches = [...matchesRef.current];
       nextMatches[index] = match;
       matchesRef.current = nextMatches;
+
       setMatchAt(index, match);
+      setMatchingProgress(completed, total);
+      setMatchingMeta({
+        status: 'matching',
+        currentTrackName: currentTrack || null,
+        currentQuery: currentQuery || null,
+        cooldownUntil: null,
+      });
+
+      if (!activeJobRef.current) return;
+
+      await persistJob({
+        ...activeJobRef.current,
+        matches: nextMatches,
+        resumeStep: 'matching',
+        matching: {
+          ...activeJobRef.current.matching,
+          status: 'matching',
+          current: completed,
+          total,
+          currentTrackName: currentTrack || null,
+          currentQuery: currentQuery || null,
+          cooldownUntil: null,
+          lastError: match.lastError,
+        },
+      });
     },
-    [setMatchAt]
+    [persistJob, setMatchAt, setMatchingMeta, setMatchingProgress]
   );
 
-  const getCachedSearchResults = useCallback((query: string): Promise<SpotifyTrack[]> => {
-    const key = buildSearchCacheKey(query);
-    const cached = searchCacheRef.current.get(key);
-    if (cached) return cached;
+  const loadSavedDuplicateSet = useCallback(
+    async (matchedUris: string[]): Promise<Set<string>> => {
+      if (matchedUris.length === 0) {
+        return new Set(existingSavedUris);
+      }
 
-    const request = withPromiseTimeout(
-      window.api.spotify.search(query),
-      SEARCH_REQUEST_GUARD_MS,
-      `Spotify search timed out while matching "${query}".`
-    ).catch((error) => {
-      searchCacheRef.current.delete(key);
-      throw normalizeMatchingError(error);
-    });
-    searchCacheRef.current.set(key, request);
-    return request;
-  }, []);
+      try {
+        return new Set(await window.api.spotify.checkSavedTrackUris(matchedUris));
+      } catch (error) {
+        setNotice(getDuplicateCheckNotice(error));
+        return new Set(existingSavedUris);
+      }
+    },
+    [existingSavedUris, setNotice]
+  );
+
+  const prepareCurrentResults = useCallback(
+    async (nextStep: 'review' | 'transfer') => {
+      if (!activeJobRef.current) {
+        setError('No active transfer job is loaded.');
+        return;
+      }
+
+      const currentMatches = matchesRef.current;
+      if (currentMatches.length === 0) {
+        setError('There are no matching results to review yet.');
+        return;
+      }
+
+      setIsCheckingDuplicates(true);
+      setNotice(null);
+
+      try {
+        const matchedUris = currentMatches
+          .filter(
+            (match) =>
+              match.spotify?.uri && (match.status === 'matched' || match.status === 'low_confidence')
+          )
+          .map((match) => match.spotify!.uri);
+
+        const savedSet = await loadSavedDuplicateSet(matchedUris);
+
+        const withSavedDuplicates = filterSavedDuplicates(currentMatches, savedSet);
+        const finalizedMatches = filterBatchDuplicates(withSavedDuplicates);
+
+        matchesRef.current = finalizedMatches;
+        setMatches(finalizedMatches);
+        setExistingSavedUris(savedSet);
+
+        await persistJob({
+          ...activeJobRef.current,
+          matches: finalizedMatches,
+          existingSavedUris: Array.from(savedSet),
+          resumeStep: nextStep,
+        });
+
+        setError(null);
+        setStep(nextStep);
+      } catch (error) {
+        setError(getReadableErrorMessage(error));
+      } finally {
+        setIsCheckingDuplicates(false);
+      }
+    },
+    [loadSavedDuplicateSet, persistJob, setError, setExistingSavedUris, setMatches, setNotice, setStep]
+  );
 
   const startMatching = useCallback(async () => {
     if (isRunningRef.current) return;
+    if (!activeJobRef.current) {
+      setError('No active transfer job is loaded. Return to VK step and load tracks again.');
+      return;
+    }
+
     isRunningRef.current = true;
+    pauseRequestedRef.current = false;
     setMatchingError(null);
     setError(null);
-
-    if (nextStepTimerRef.current) {
-      clearTimeout(nextStepTimerRef.current);
-      nextStepTimerRef.current = null;
-    }
+    setNotice(null);
+    setIsCheckingDuplicates(false);
 
     try {
       if (vkTracks.length === 0) {
-        throw new Error('No tracks loaded. Return to VK step and extract/import tracks first.');
+        throw new Error('No tracks loaded. Return to VK step and load tracks first.');
       }
 
       const isSpotifyReady = await window.api.spotify.verifyConnection();
@@ -151,187 +318,403 @@ export function MatchingView() {
         setMatches(checkpointMatches);
       }
 
-      setStatus('matching');
-      setMatchingProgress(countResolvedMatches(checkpointMatches), vkTracks.length);
+      const resolvedBeforeStart = countResolvedMatches(checkpointMatches);
+      setMatchingProgress(resolvedBeforeStart, vkTracks.length);
+      setMatchingMeta({
+        status: 'matching',
+        currentTrackName: null,
+        currentQuery: null,
+        cooldownUntil: null,
+      });
 
-      const matched = await matchTracks(vkTracks, getCachedSearchResults, {
-        concurrency: SEARCH_CONCURRENCY,
-        existingMatches: checkpointMatches,
-        onMatchResolved: (index, match, completed, total, currentTrack) => {
-          updateMatchCheckpoint(index, match);
-          setMatchingProgress(completed, total);
-          if (currentTrack) setCurrentTrackName(currentTrack);
+      await persistJob({
+        ...activeJobRef.current,
+        matches: checkpointMatches,
+        resumeStep: 'matching',
+        matching: {
+          ...activeJobRef.current.matching,
+          status: 'matching',
+          current: resolvedBeforeStart,
+          total: vkTracks.length,
+          currentTrackName: null,
+          currentQuery: null,
+          cooldownUntil: null,
+          lastError: null,
         },
       });
 
-      matchesRef.current = matched;
-      setMatches(matched);
+      const resolvedMatches = await matchTracks(vkTracks, getSearchResults, {
+        concurrency: 1,
+        existingMatches: checkpointMatches,
+        shouldPause: () => pauseRequestedRef.current,
+        onMatchResolved: handleMatchResolved,
+      });
 
-      const retryableCount = countRetryableMatches(matched);
-      if (retryableCount > 0) {
-        const message = `Spotify requests failed for ${retryableCount} ${
-          retryableCount === 1 ? 'track' : 'tracks'
-        }. Retry matching to continue from where it stopped.`;
-        setStatus('error');
-        setMatchingError(message);
-        setError(message);
+      matchesRef.current = resolvedMatches;
+      setMatches(resolvedMatches);
+
+      if (pauseRequestedRef.current && activeJobRef.current) {
+        const resolvedCount = countResolvedMatches(resolvedMatches);
+        setMatchingProgress(resolvedCount, vkTracks.length);
+        setMatchingMeta({
+          status: 'paused',
+          currentTrackName: null,
+          currentQuery: null,
+        });
+
+        await persistJob({
+          ...activeJobRef.current,
+          matches: resolvedMatches,
+          resumeStep: 'matching',
+          matching: {
+            ...activeJobRef.current.matching,
+            status: 'paused',
+            current: resolvedCount,
+            total: vkTracks.length,
+            currentTrackName: null,
+            currentQuery: null,
+            lastError: null,
+          },
+        });
         return;
       }
 
-      setStatus('checking_duplicates');
-      setCurrentTrackName(null);
+      const retryableCount = countRetryableMatches(resolvedMatches);
+      if (retryableCount > 0 && activeJobRef.current) {
+        const resolvedCount = countResolvedMatches(resolvedMatches);
+        const message = `Spotify requests failed for ${retryableCount} ${
+          retryableCount === 1 ? 'track' : 'tracks'
+        }. Resume matching to continue from the saved checkpoint.`;
 
-      const trackIdToUri = new Map<string, string>();
-      for (const match of matched) {
-        if (!match.spotify) continue;
-        trackIdToUri.set(extractTrackIdFromUri(match.spotify.uri), match.spotify.uri);
+        setMatchingError(message);
+        setError(message);
+        setMatchingProgress(resolvedCount, vkTracks.length);
+        setMatchingMeta({
+          status: 'error',
+          currentTrackName: null,
+          currentQuery: null,
+        });
+
+        await persistJob({
+          ...activeJobRef.current,
+          matches: resolvedMatches,
+          resumeStep: 'matching',
+          matching: {
+            ...activeJobRef.current.matching,
+            status: 'failed',
+            current: resolvedCount,
+            total: vkTracks.length,
+            currentTrackName: null,
+            currentQuery: null,
+            lastError: message,
+          },
+        });
+        return;
       }
 
-      const savedTrackIds = await window.api.spotify.checkSavedTracks(
-        Array.from(trackIdToUri.keys())
-      );
-      const existingUrisSet = new Set(
-        savedTrackIds
-          .map((trackId) => trackIdToUri.get(trackId))
-          .filter((uri): uri is string => Boolean(uri))
-      );
+      setIsCheckingDuplicates(true);
+      const matchedUris = resolvedMatches
+        .filter((item) => item.spotify?.uri)
+        .map((item) => item.spotify!.uri);
 
-      setExistingUris(existingUrisSet);
-      const withLibraryDuplicates = filterDuplicates(matched, existingUrisSet);
-      const fullyDeduplicated = filterBatchDuplicates(withLibraryDuplicates);
-      matchesRef.current = fullyDeduplicated;
-      setMatches(fullyDeduplicated);
+      const savedSet = await loadSavedDuplicateSet(matchedUris);
+      const withSavedDuplicates = filterSavedDuplicates(resolvedMatches, savedSet);
+      const finalMatches = filterBatchDuplicates(withSavedDuplicates);
+
+      matchesRef.current = finalMatches;
+      setMatches(finalMatches);
+      setExistingSavedUris(savedSet);
       setMatchingProgress(vkTracks.length, vkTracks.length);
-      setStatus('done');
+      setMatchingMeta({
+        status: 'done',
+        currentTrackName: null,
+        currentQuery: null,
+        cooldownUntil: null,
+      });
 
-      nextStepTimerRef.current = setTimeout(() => {
-        setStep('review');
-        nextStepTimerRef.current = null;
-      }, 1000);
+      if (activeJobRef.current) {
+        await persistJob({
+          ...activeJobRef.current,
+          matches: finalMatches,
+          existingSavedUris: Array.from(savedSet),
+          resumeStep: 'review',
+          matching: {
+            ...activeJobRef.current.matching,
+            status: 'review_ready',
+            current: vkTracks.length,
+            total: vkTracks.length,
+            currentTrackName: null,
+            currentQuery: null,
+            cooldownUntil: null,
+            lastError: null,
+          },
+        });
+      }
+
+      setStep('review');
     } catch (error) {
-      const message = (error as Error).message;
-      setStatus('error');
+      const parsed = parseSerializedAppError(error);
+      const message = getReadableErrorMessage(error);
+
       setMatchingError(message);
       setError(message);
+      setIsCheckingDuplicates(false);
+
+      if (!activeJobRef.current) {
+        return;
+      }
+
+      if (parsed?.code === 'SPOTIFY_RATE_LIMIT') {
+        const resolvedCount = countResolvedMatches(matchesRef.current);
+        setMatchingProgress(resolvedCount, vkTracks.length);
+        setMatchingMeta({
+          status: 'rate_limited',
+          cooldownUntil: parsed.untilTs ?? null,
+          currentTrackName: null,
+          currentQuery: null,
+        });
+
+        await persistJob({
+          ...activeJobRef.current,
+          matches: matchesRef.current,
+          resumeStep: 'matching',
+          matching: {
+            ...activeJobRef.current.matching,
+            status: 'rate_limited',
+            current: resolvedCount,
+            total: vkTracks.length,
+            currentTrackName: null,
+            currentQuery: null,
+            cooldownUntil: parsed.untilTs ?? null,
+            lastError: message,
+          },
+        });
+      } else {
+        const resolvedCount = countResolvedMatches(matchesRef.current);
+        setMatchingProgress(resolvedCount, vkTracks.length);
+        setMatchingMeta({
+          status: 'error',
+          currentTrackName: null,
+          currentQuery: null,
+        });
+
+        await persistJob({
+          ...activeJobRef.current,
+          matches: matchesRef.current,
+          resumeStep: 'matching',
+          matching: {
+            ...activeJobRef.current.matching,
+            status: 'failed',
+            current: resolvedCount,
+            total: vkTracks.length,
+            currentTrackName: null,
+            currentQuery: null,
+            lastError: message,
+          },
+        });
+      }
     } finally {
       isRunningRef.current = false;
     }
   }, [
-    getCachedSearchResults,
+    getSearchResults,
+    handleMatchResolved,
+    persistJob,
+    loadSavedDuplicateSet,
     setError,
-    setExistingUris,
+    setExistingSavedUris,
     setMatches,
+    setMatchingMeta,
     setMatchingProgress,
+    setNotice,
     setStep,
-    updateMatchCheckpoint,
     vkTracks,
   ]);
 
   useEffect(() => {
-    void startMatching();
+    if (!activeJob || vkTracks.length === 0 || isRunningRef.current || isCheckingDuplicates) {
+      return;
+    }
 
-    return () => {
-      if (nextStepTimerRef.current) {
-        clearTimeout(nextStepTimerRef.current);
-        nextStepTimerRef.current = null;
-      }
-    };
-  }, [startMatching]);
+    if (
+      matchingMeta.status === 'paused' ||
+      matchingMeta.status === 'rate_limited' ||
+      matchingMeta.status === 'error' ||
+      matchingMeta.status === 'done'
+    ) {
+      return;
+    }
+
+    void startMatching();
+  }, [activeJob, isCheckingDuplicates, matchingMeta.status, startMatching, vkTracks.length]);
+
+  const handlePause = () => {
+    pauseRequestedRef.current = true;
+    setMatchingMeta({ status: 'paused' });
+  };
+
+  const handleResume = async () => {
+    pauseRequestedRef.current = false;
+    await startMatching();
+  };
+
+  const transferableMatchesCount = matches.filter(
+    (match) => match.status === 'matched' && match.spotify !== null
+  ).length;
+  const hasCurrentResults = matches.some((match) => match.status !== 'pending');
+  const canOpenCurrentResults = !isRunningRef.current && !isCheckingDuplicates && hasCurrentResults;
+  const detectedRateLimit = findSerializedAppError(
+    [activeJob?.matching.lastError, ...matches.map((match) => match.lastError)],
+    'SPOTIFY_RATE_LIMIT'
+  );
+  const rateLimitedMessage =
+    detectedRateLimit?.message ||
+    activeJob?.matching.lastError ||
+    'Spotify search is temporarily rate-limited. Matching progress is saved. Resume after the cooldown.';
 
   const progress = matchingProgress
-    ? Math.round((matchingProgress.current / matchingProgress.total) * 100)
+    ? Math.round((matchingProgress.current / Math.max(1, matchingProgress.total)) * 100)
     : 0;
+  const cooldownLabel = formatCooldown(matchingMeta.cooldownUntil, now);
+  const availableAt = formatAvailableAt(matchingMeta.cooldownUntil);
+  const canNavigateBack = !isRunningRef.current && !isCheckingDuplicates;
+  const canResumeAfterCooldown =
+    matchingMeta.status !== 'rate_limited' ||
+    !matchingMeta.cooldownUntil ||
+    matchingMeta.cooldownUntil <= now;
+  const plan = activeJob?.matching.plan;
 
   return (
     <div className="view">
       <div className="view-content">
-        <div className="view-center">
-          {status === 'error' ? (
+        <div className="view-center" style={{ maxWidth: '720px' }}>
+          {matchingMeta.status === 'error' ? (
             <>
-              <h2 className="view-title">Matching Failed</h2>
+              <h2 className="view-title">Matching paused by an error</h2>
               <p className="view-description">
-                {matchingError || 'Matching failed due to an unexpected error.'}
+                {matchingError || 'Matching stopped because Spotify search requests failed.'}
               </p>
-              {matchingProgress && (
-                <p className="view-description">
-                  Progress saved: {matchingProgress.current} / {matchingProgress.total}
-                </p>
-              )}
-              <div style={{ display: 'flex', gap: '12px', marginTop: '12px' }}>
-                <button className="btn btn--primary btn--large" onClick={() => void startMatching()}>
-                  {matchingProgress && matchingProgress.current > 0
-                    ? 'Resume Matching'
-                    : 'Retry Matching'}
-                </button>
-                <button className="btn btn--secondary" onClick={() => setStep('spotify_auth')}>
-                  Back to Spotify Step
-                </button>
+            </>
+          ) : matchingMeta.status === 'rate_limited' ? (
+            <>
+              <div className="matching-spinner">
+                <div className="matching-spinner-circle"></div>
               </div>
+              <h2 className="view-title">Waiting for Spotify cooldown</h2>
+              <p className="view-description">{rateLimitedMessage}</p>
             </>
           ) : (
             <>
               <div className="matching-spinner">
                 <div className="matching-spinner-circle"></div>
               </div>
-
               <h2 className="view-title">
-                {status === 'matching' && 'Matching tracks...'}
-                {status === 'checking_duplicates' && 'Checking duplicates...'}
-                {status === 'done' && 'Done!'}
+                {isCheckingDuplicates
+                  ? 'Checking duplicates...'
+                  : matchingMeta.status === 'paused'
+                    ? 'Matching paused'
+                    : 'Matching tracks...'}
               </h2>
-
-              {matchingProgress && (
-                <>
-                  <p className="view-description">
-                    {matchingProgress.current} / {matchingProgress.total} tracks processed
-                  </p>
-                  <div className="progress-bar">
-                    <div className="progress-bar-fill" style={{ width: `${progress}%` }} />
-                  </div>
-                  <p className="progress-percentage">{progress}%</p>
-                </>
-              )}
-
-              {status === 'matching' && currentTrackName && (
-                <p
-                  className="view-description"
-                  style={{ fontSize: '13px', opacity: 0.7, marginTop: '8px' }}
-                >
-                  {currentTrackName}
-                </p>
-              )}
-
-              {status === 'matching' && (
-                <p
-                  className="view-description"
-                  style={{ fontSize: '13px', opacity: 0.8, marginTop: '8px', maxWidth: '640px' }}
-                >
-                  Safe mode is active: Spotify search runs one request about every{' '}
-                  {Math.round(SAFE_SEARCH_INTERVAL_MS / 1000)} seconds. Spotify does not publish an
-                  exact search quota, so the app stays conservative and collapses duplicate lookups
-                  before calling the API.
-                </p>
-              )}
-
-              {status === 'matching' && (
-                <p
-                  className="view-description"
-                  style={{ fontSize: '13px', opacity: 0.7, marginTop: '4px', maxWidth: '640px' }}
-                >
-                  Estimated Spotify lookups for this import: {matchingPlan.uniqueSearchQueries}
-                  {matchingPlan.savedSearches > 0
-                    ? `, with about ${matchingPlan.savedSearches} repeated tracks already deduplicated.`
-                    : '.'}
-                </p>
-              )}
-
-              {status === 'checking_duplicates' && (
-                <p className="view-description">
-                  Verifying matched tracks against your Spotify library...
-                </p>
-              )}
             </>
           )}
+
+          {matchingProgress && (
+            <>
+              <p className="view-description">
+                {matchingProgress.current} / {matchingProgress.total} tracks processed
+              </p>
+              <div className="progress-bar">
+                <div className="progress-bar-fill" style={{ width: `${progress}%` }} />
+              </div>
+              <p className="progress-percentage">{progress}%</p>
+            </>
+          )}
+
+          <div
+            style={{
+              width: '100%',
+              maxWidth: '520px',
+              background: 'var(--color-bg-secondary)',
+              border: '1px solid var(--color-border)',
+              borderRadius: '12px',
+              padding: '16px',
+              textAlign: 'left',
+            }}
+          >
+            <p className="view-description" style={{ marginBottom: '8px' }}>
+              Current track: <strong>{matchingMeta.currentTrackName || 'Waiting...'}</strong>
+            </p>
+            <p className="view-description" style={{ marginBottom: '8px' }}>
+              Current query: <strong>{matchingMeta.currentQuery || 'n/a'}</strong>
+            </p>
+            <p className="view-description" style={{ marginBottom: '8px' }}>
+              Cache hits: <strong>{matchingMeta.cacheHits}</strong>
+            </p>
+            {plan && (
+              <p className="view-description" style={{ marginBottom: '8px' }}>
+                Unique lookups: <strong>{plan.uniqueSearchQueries}</strong>
+              </p>
+            )}
+            <p className="view-description" style={{ marginBottom: 0 }}>
+              Safe mode sends one Spotify search about every{' '}
+              <strong>{Math.round(SAFE_SEARCH_INTERVAL_MS / 1000)} seconds</strong>.
+            </p>
+            {matchingMeta.status === 'rate_limited' && (
+              <>
+                <p className="view-description" style={{ marginTop: '8px', marginBottom: '8px' }}>
+                  Cooldown: <strong>{cooldownLabel}</strong>
+                </p>
+                {availableAt && (
+                  <p className="view-description" style={{ marginBottom: 0 }}>
+                    Resume after: <strong>{availableAt}</strong>
+                  </p>
+                )}
+              </>
+            )}
+          </div>
+
+          <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', justifyContent: 'center' }}>
+            {matchingMeta.status === 'matching' && !isCheckingDuplicates ? (
+              <button className="btn btn--secondary" onClick={handlePause}>
+                Pause Matching
+              </button>
+            ) : (
+              <button
+                className="btn btn--primary"
+                onClick={() => void handleResume()}
+                disabled={!canResumeAfterCooldown}
+              >
+                {matchingMeta.status === 'rate_limited'
+                  ? 'Resume after cooldown'
+                  : 'Resume Matching'}
+              </button>
+            )}
+            <button
+              className="btn btn--secondary"
+              onClick={() => setStep('spotify_auth')}
+              disabled={!canNavigateBack}
+            >
+              Back to Spotify Step
+            </button>
+            {canOpenCurrentResults && (
+              <button
+                className="btn btn--secondary"
+                onClick={() => void prepareCurrentResults('review')}
+                disabled={isCheckingDuplicates}
+              >
+                Review current results
+              </button>
+            )}
+            {canOpenCurrentResults && transferableMatchesCount > 0 && (
+              <button
+                className="btn btn--secondary"
+                onClick={() => void prepareCurrentResults('transfer')}
+                disabled={isCheckingDuplicates}
+              >
+                Transfer matched tracks now
+              </button>
+            )}
+          </div>
         </div>
       </div>
     </div>

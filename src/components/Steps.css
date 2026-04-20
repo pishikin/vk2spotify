@@ -3,6 +3,9 @@
   align-items: center;
   gap: 8px;
   margin-left: 70px; /* Align with app title */
+  flex-wrap: wrap;
+  row-gap: 8px;
+  min-width: 0;
 }
 
 .step {
@@ -68,6 +71,7 @@
 
   .steps {
     gap: 4px;
+    margin-left: 0;
   }
 
   .step {

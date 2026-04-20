@@ -1,7 +1,23 @@
 .review-container {
+  width: 100%;
   max-width: 800px;
   margin: 0 auto;
   padding: 40px 20px;
+}
+
+@media (max-width: 720px) {
+  .review-container {
+    padding: 24px 0;
+  }
+
+  .stats-grid {
+    gap: 16px;
+    margin: 24px 0;
+  }
+
+  .stat-card {
+    padding: 20px;
+  }
 }
 
 .stats-grid {
